@@ -28,7 +28,7 @@ async function waitForVite(attempts = 80) {
 
 const vite = spawn('npm', ['run', 'dev'], {
   stdio: 'inherit',
-  shell: true,
+  shell: false,
   env: { ...process.env },
 })
 
@@ -42,7 +42,7 @@ try {
 
 const electron = spawn('npm', ['run', 'electron'], {
   stdio: 'inherit',
-  shell: true,
+  shell: false,
   env: {
     ...process.env,
     NODE_ENV: 'development',

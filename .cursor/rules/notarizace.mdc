@@ -1,17 +1,17 @@
 ---
-description: Notarizace Electron macOS (Developer ID + notarytool) — credentials a ověřený postup
+description: Notarizace Electron macOS (Developer ID + notarytool) — postup bez secrets v gitu
 alwaysApply: true
 ---
 
 # Notarizace (Scaner IP / Electron)
 
-Detail: `notarizace.md` · skill: `/Users/samekt/Documents/programovani/Podpis/skills/notarizace/` · zdroj: `Podpis/noterizace.txt`
+Detail: `notarizace.md` · skill: lokální `notarizace` (mimo repo)
 
 ## Credentials
 
-- Team: `5VL45NGMHA` · Key ID: `248C9LR3S4` · Issuer: `64ad6492-e2fe-4973-9b41-79217eaaa6c5`
-- `.env.build` + `build/AuthKey_248C9LR3S4.p8` (necommitovat)
-- Cert: Developer ID Application (5VL45NGMHA)
+- Držet jen v gitignored `.env.build` + `build/AuthKey_*.p8` (**nikdy necommitovat**)
+- CI: `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` (nebo `APPLE_API_ISSUER`)
+- Cert: Developer ID Application (stejný Apple Team jako v lokálním `.env.build`)
 
 ## Build
 

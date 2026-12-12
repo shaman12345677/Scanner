@@ -132,11 +132,11 @@
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
-    "@electron/notarize": "^1.2.4",
+    "@electron/notarize": "^3.0.1",
     "@vitejs/plugin-react": "^4.4.1",
     "dotenv": "^16.6.1",
-    "electron": "^36.2.0",
-    "electron-builder": "^24.9.1",
+    "electron": "^36.9.5",
+    "electron-builder": "^26.18.0",
     "png-to-ico": "^3.0.2",
     "vite": "^6.3.5"
   }

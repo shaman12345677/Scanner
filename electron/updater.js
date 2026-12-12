@@ -4,11 +4,15 @@ import electronLog from 'electron-log'
 
 const { autoUpdater } = electronUpdater
 
-const RELEASES_URL = 'https://github.com/shaman12345677/Scanner/releases'
+const RELEASES_OWNER = 'shaman12345677'
+const RELEASES_REPO = 'Scanner'
+const RELEASES_URL = `https://github.com/${RELEASES_OWNER}/${RELEASES_REPO}/releases`
 const RELEASES_LATEST_URL = `${RELEASES_URL}/latest`
 
 autoUpdater.autoDownload = false
 autoUpdater.autoInstallOnAppQuit = true
+autoUpdater.allowDowngrade = false
+autoUpdater.allowPrerelease = false
 autoUpdater.logger = electronLog
 autoUpdater.logger.transports.file.level = 'info'
 autoUpdater.logger.transports.console.level = 'info'
@@ -30,11 +34,34 @@ function autoInstallSupported() {
   return isPackaged() && process.platform === 'darwin'
 }
 
+/** Povol jen odkazy na oficiální GitHub Releases tohoto repa. */
+function isAllowedReleasesUrl(url) {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'https:') return false
+    if (parsed.username || parsed.password) return false
+    if (parsed.hostname !== 'github.com') return false
+    const prefix = `/${RELEASES_OWNER}/${RELEASES_REPO}/releases`
+    return parsed.pathname === prefix
+      || parsed.pathname.startsWith(`${prefix}/`)
+  } catch {
+    return false
+  }
+}
+
 function openDownloadPage(version) {
   const url = version
-    ? `https://github.com/shaman12345677/Scanner/releases/tag/v${version}`
+    ? `https://github.com/${RELEASES_OWNER}/${RELEASES_REPO}/releases/tag/v${encodeURIComponent(String(version))}`
     : RELEASES_LATEST_URL
+  if (!isAllowedReleasesUrl(url)) {
+    console.error('[updater] Odmítnut neočekávaný release URL:', url)
+    return Promise.resolve()
+  }
   return shell.openExternal(url)
+}
+
+function isPlausibleVersion(version) {
+  return typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)
 }
 
 export function setupAutoUpdater() {
@@ -46,8 +73,16 @@ export function setupAutoUpdater() {
     return
   }
 
+  // electron-updater na podepsaném macOS ověřuje kódový podpis artefaktu před instalací.
+  // Windows: bez Developer ID / Authenticode zatím jen odkaz na Releases (bez auto-install).
+
   autoUpdater.on('update-available', (info) => {
     const version = info?.version || '?'
+    if (version !== '?' && !isPlausibleVersion(version)) {
+      console.error('[updater] Podezřelé číslo verze:', version)
+      manualCheck = false
+      return
+    }
 
     if (autoInstallSupported()) {
       dialog
@@ -55,7 +90,8 @@ export function setupAutoUpdater() {
           type: 'info',
           title: 'Dostupná aktualizace',
           message: `Je dostupná nová verze ${version}.`,
-          detail: 'Chcete ji stáhnout a nainstalovat? Po stažení se aplikace restartuje.',
+          detail:
+            'Chcete ji stáhnout a nainstalovat? Po stažení Electron ověří podpis a aplikace se restartuje.',
           buttons: ['Ano', 'Ne'],
           defaultId: 0,
           cancelId: 1,
@@ -69,7 +105,7 @@ export function setupAutoUpdater() {
       return
     }
 
-    // Windows (a jiné): jen info + odkaz na Releases
+    // Windows (a jiné): jen info + allowlistovaný odkaz na Releases
     dialog
       .showMessageBox({
         type: 'info',
@@ -103,14 +139,19 @@ export function setupAutoUpdater() {
     }
   })
 
-  autoUpdater.on('update-downloaded', () => {
+  autoUpdater.on('update-downloaded', (info) => {
     if (!autoInstallSupported()) return
+    const version = info?.version
+    if (version && !isPlausibleVersion(version)) {
+      console.error('[updater] Stažená verze má neplatný formát — instalace zrušena:', version)
+      return
+    }
     dialog
       .showMessageBox({
         type: 'info',
         title: 'Aktualizace připravena',
         message: 'Aktualizace byla stažena.',
-        detail: 'Aplikace se teď restartuje a nainstaluje novou verzi.',
+        detail: 'Aplikace se teď restartuje a nainstaluje novou verzi (po ověření podpisu).',
         buttons: ['OK'],
       })
       .then(() => {
@@ -164,6 +205,7 @@ export async function checkForUpdatesManual() {
 }
 
 export function openReleasesPage() {
+  if (!isAllowedReleasesUrl(RELEASES_URL)) return Promise.resolve()
   return shell.openExternal(RELEASES_URL)
 }
 
