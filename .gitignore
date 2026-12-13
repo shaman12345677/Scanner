@@ -4,18 +4,31 @@ dist-electron
 /tmp
 *.log
 .DS_Store
-.env
-.env.*
-.env.build
-build/AuthKey_*.p8
-*.p8
-*.dmg
-*.blockmap
-.DS_Store
 Thumbs.db
 *.swp
 .idea
 .vscode
 coverage
+
+# Secrets / credentials — nikdy necommitovat
+.env
+.env.*
+.env.build
+!.env.example
+build/AuthKey_*.p8
+AuthKey_*.p8
+*.p8
+*.pem
+*.p12
+*.pfx
+*.mobileprovision
+*credentials*
+*secret*
+
+# Build artefacts
+*.dmg
+*.blockmap
+*.exe
+*.app
 
 .cursor/skills

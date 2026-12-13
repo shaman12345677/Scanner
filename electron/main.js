@@ -2,11 +2,11 @@ import { app, BrowserWindow, ipcMain, dialog, clipboard, shell, session, nativeI
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { existsSync, constants as fsConstants } from 'fs'
-import { networkInterfaces, hostname as osHostname } from 'os'
+import { networkInterfaces, hostname as osHostname, tmpdir } from 'os'
 import { execFile, spawn } from 'child_process'
 import { promisify } from 'util'
 import { reverse, promises as dnsPromises } from 'dns'
-import { writeFile, appendFile, unlink, readFile } from 'fs/promises'
+import { writeFile, appendFile, unlink, readFile, mkdtemp, rm } from 'fs/promises'
 import net from 'net'
 import dgram from 'dgram'
 import https from 'https'
@@ -154,10 +154,11 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   })
 
+  hardenWebContents(win)
   loadRenderer(win)
 }
 
@@ -188,10 +189,11 @@ function createDeviceWindow(device, parent = null) {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   })
 
+  hardenWebContents(win)
   deviceWindows.set(ip, win)
   win.on('closed', () => {
     if (deviceWindows.get(ip) === win) deviceWindows.delete(ip)
@@ -273,6 +275,85 @@ function isValidHost(value) {
   return ipv4.test(host) || hostname.test(host)
 }
 
+/** RFC1918 + link-local + loopback — cíle LAN nástrojů (probe). */
+function isPrivateOrLocalIpv4(ip) {
+  const parts = parseIpv4(ip)
+  if (!parts) return false
+  const [a, b] = parts
+  if (a === 10) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 127) return true
+  if (a === 169 && b === 254) return true
+  return false
+}
+
+function ipInSubnet(ip, networkIp, netmask) {
+  const ipParts = parseIpv4(ip)
+  const netParts = parseIpv4(networkIp)
+  const maskParts = parseIpv4(netmask)
+  if (!ipParts || !netParts || !maskParts) return false
+  const mask = ipToInt(maskParts)
+  return (ipToInt(ipParts) & mask) === (ipToInt(netParts) & mask)
+}
+
+/** open-url: jen http(s)/smb na IPv4 (zařízení z inventáře). */
+function isAllowedOpenUrl(raw) {
+  if (typeof raw !== 'string') return false
+  const value = raw.trim()
+  let parsed
+  try {
+    parsed = new URL(value)
+  } catch {
+    return false
+  }
+  if (!['http:', 'https:', 'smb:'].includes(parsed.protocol)) return false
+  if (parsed.username || parsed.password) return false
+  if (parsed.href.length > 2048) return false
+  const host = String(parsed.hostname || '').replace(/^\[|\]$/g, '')
+  return Boolean(parseIpv4(host))
+}
+
+function escapeXml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+function isAllowedRendererUrl(targetUrl, win) {
+  try {
+    const target = new URL(targetUrl)
+    const devBase = rendererBaseUrl()
+    if (devBase) {
+      const allowed = new URL(devBase)
+      return target.origin === allowed.origin
+    }
+    if (target.protocol === 'file:') {
+      const distRoot = path.resolve(path.join(__dirname, '..', 'dist'))
+      const filePath = decodeURIComponent(target.pathname)
+      const normalized = process.platform === 'win32' && filePath.startsWith('/')
+        ? filePath.slice(1)
+        : filePath
+      return path.resolve(normalized).startsWith(distRoot + path.sep)
+        || path.resolve(normalized) === path.join(distRoot, 'index.html')
+        || path.resolve(normalized).startsWith(distRoot)
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+function hardenWebContents(win) {
+  if (!win || win.isDestroyed()) return
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!isAllowedRendererUrl(url, win)) event.preventDefault()
+  })
+}
+
 function pingArgs(address, timeoutMs) {
   if (process.platform === 'win32') {
     return ['-n', '1', '-w', String(timeoutMs), address]
@@ -332,26 +413,35 @@ function parseArpTable(text) {
 }
 
 /** macOS GUI apps without Local Network permission get an empty ARP table.
- *  launchd jobs are auto-allowed — use a one-shot agent as fallback. */
+ *  launchd jobs are auto-allowed — use a one-shot agent as fallback.
+ *  Bez shellu: ProgramArguments = arp -an, výstup přes StandardOutPath do privátního tmp. */
 async function readArpTableViaLaunchd() {
   const label = `cz.samek.scanerip.arp.${process.pid}.${Date.now()}`
-  const outFile = `/tmp/${label}.out`
-  const plistFile = `/tmp/${label}.plist`
   const domain = `gui/${process.getuid?.() ?? 501}`
-  const plist = `<?xml version="1.0" encoding="UTF-8"?>
+  let workDir = null
+  let outFile = null
+  let plistFile = null
+
+  try {
+    workDir = await mkdtemp(path.join(tmpdir(), 'scaner-arp-'))
+    outFile = path.join(workDir, 'arp.out')
+    plistFile = path.join(workDir, 'job.plist')
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>${label}</string>
+  <key>Label</key><string>${escapeXml(label)}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/bin/zsh</string>
-    <string>-c</string>
-    <string>/usr/sbin/arp -an &gt; ${outFile}</string>
+    <string>/usr/sbin/arp</string>
+    <string>-an</string>
   </array>
+  <key>StandardOutPath</key>
+  <string>${escapeXml(outFile)}</string>
+  <key>StandardErrorPath</key>
+  <string>${escapeXml(path.join(workDir, 'arp.err'))}</string>
   <key>RunAtLoad</key><true/>
 </dict></plist>`
 
-  try {
     await writeFile(plistFile, plist, 'utf8')
     await execFileAsync('/bin/launchctl', ['bootstrap', domain, plistFile], { timeout: 5000 })
     for (let i = 0; i < 30; i++) {
@@ -376,8 +466,13 @@ async function readArpTableViaLaunchd() {
     } catch {
       // ignore
     }
-    try { await unlink(plistFile) } catch { /* ignore */ }
-    try { await unlink(outFile) } catch { /* ignore */ }
+    if (workDir) {
+      try {
+        await rm(workDir, { recursive: true, force: true })
+      } catch {
+        // ignore
+      }
+    }
   }
 }
 
@@ -1118,15 +1213,19 @@ ipcMain.handle('ping-host', async (_, address) => {
 })
 
 ipcMain.handle('probe-services', async (_, ip) => {
-  if (!parseIpv4(ip)) return []
-  return probeServices(ip)
+  const host = typeof ip === 'string' ? ip.trim() : ''
+  if (!parseIpv4(host) || !isPrivateOrLocalIpv4(host)) return []
+  return probeServices(host)
 })
 
 async function debugLog(payload) {
+  // Produkce: žádný world-writable log v /tmp
+  if (app.isPackaged) return
   try {
     const line = `${new Date().toISOString()} ${JSON.stringify(payload)}\n`
     console.log('[scaner-debug]', line.trim())
-    await appendFile('/tmp/scaner-debug.log', line)
+    const logPath = path.join(app.getPath('userData'), 'scaner-debug.log')
+    await appendFile(logPath, line)
   } catch {
     // ignore debug failures
   }
@@ -1155,8 +1254,13 @@ ipcMain.handle('scan-subnet', async (event, options = {}) => {
         throw new Error('Rozsah musí být ve stejné /24 podsíti')
       }
       if (start[3] > end[3]) throw new Error('Počáteční IP musí být menší než koncová')
+      const { address: lanIp, netmask } = context.primary
+      if (!ipInSubnet(startIp, lanIp, netmask) || !ipInSubnet(endIp, lanIp, netmask)) {
+        throw new Error('Rozsah musí ležet v aktivní lokální podsíti')
+      }
       for (let i = start[3]; i <= end[3]; i++) {
-        hosts.push(`${start[0]}.${start[1]}.${start[2]}.${i}`)
+        const candidate = `${start[0]}.${start[1]}.${start[2]}.${i}`
+        if (ipInSubnet(candidate, lanIp, netmask)) hosts.push(candidate)
       }
     } else {
       hosts = subnetHosts(context.primary.address, context.primary.netmask)
@@ -1417,8 +1521,11 @@ ipcMain.handle('copy-text', (_, text) => {
 
 ipcMain.handle('open-url', async (_, url) => {
   const value = typeof url === 'string' ? url.trim() : ''
-  if (!/^(https?|smb):\/\//i.test(value)) {
-    return { success: false, error: 'Povoleny jsou jen http/https/smb odkazy' }
+  if (!isAllowedOpenUrl(value)) {
+    return {
+      success: false,
+      error: 'Povoleny jsou jen http/https/smb odkazy na IPv4 adresu zařízení',
+    }
   }
   await shell.openExternal(value)
   return { success: true }
@@ -1507,7 +1614,7 @@ ipcMain.handle('open-releases-page', () => openReleasesPage())
 ipcMain.handle('refresh-device-status', async (_, ips = []) => {
   const list = (Array.isArray(ips) ? ips : [])
     .map((ip) => String(ip || '').trim())
-    .filter((ip) => parseIpv4(ip))
+    .filter((ip) => parseIpv4(ip) && isPrivateOrLocalIpv4(ip))
     .slice(0, 256)
 
   const results = []
@@ -2171,6 +2278,17 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => (
     permission === 'geolocation'
   ))
+
+  const devOrigin = rendererBaseUrl()
+  const csp = devOrigin
+    ? `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ${devOrigin} ${devOrigin.replace('http', 'ws')} ${devOrigin.replace('https', 'wss')}; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'`
+    : `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'`
+
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    const headers = { ...(details.responseHeaders || {}) }
+    headers['Content-Security-Policy'] = [csp]
+    callback({ responseHeaders: headers })
+  })
 
   createWindow()
   setupAutoUpdater()
