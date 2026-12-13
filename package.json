@@ -71,7 +71,6 @@
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "signIgnore": [
-        "node_modules",
         ".*\\.lproj/.*"
       ],
       "notarize": false,
