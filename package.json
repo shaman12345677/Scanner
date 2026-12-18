@@ -2,7 +2,7 @@
   "name": "scaner-ip",
   "productName": "Scaner IP",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Síťový přehled a inventář zařízení",
   "author": {
     "name": "Tomáš Samek"

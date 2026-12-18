@@ -192,6 +192,38 @@ echo "==> SHA256SUMS (merge s existujícím na release, pokud je)"
   cat SHA256SUMS
 )
 
+# latest-mac.yml — zpětná kompatibilita electron-updater klientů 1.0.0
+echo "==> latest-mac.yml (electron-updater compat)"
+(
+  cd "${DIST_DIR}"
+  RELEASE_DATE="$(date -u +"%Y-%m-%dT%H:%M:%S.000Z")"
+  YML_TMP="$(mktemp)"
+  {
+    echo "version: ${VERSION}"
+    echo "files:"
+    for f in "${ZIP_NAME}" "${DMG_NAME}"; do
+      if [[ -f "${f}" ]]; then
+        SIZE="$(wc -c < "${f}" | tr -d ' ')"
+        SHA512_B64="$(openssl dgst -sha512 -binary "${f}" | openssl base64 -A)"
+        echo "  - url: ${f}"
+        echo "    sha512: ${SHA512_B64}"
+        echo "    size: ${SIZE}"
+      fi
+    done
+    if [[ -f "${ZIP_NAME}" ]]; then
+      PRIMARY="${ZIP_NAME}"
+    else
+      PRIMARY="${DMG_NAME}"
+    fi
+    SHA512_B64="$(openssl dgst -sha512 -binary "${PRIMARY}" | openssl base64 -A)"
+    echo "path: ${PRIMARY}"
+    echo "sha512: ${SHA512_B64}"
+    echo "releaseDate: '${RELEASE_DATE}'"
+  } > "${YML_TMP}"
+  mv "${YML_TMP}" latest-mac.yml
+  cat latest-mac.yml
+)
+
 echo "==> GitHub release ${TAG}"
 if ! command -v gh >/dev/null; then
   echo "gh CLI chybí — nainstaluj GitHub CLI a přihlas se: gh auth login" >&2
@@ -216,10 +248,10 @@ if ! gh release view "${TAG}" --repo shaman12345677/Scanner >/dev/null 2>&1; the
   gh release create "${TAG}" \
     --repo shaman12345677/Scanner \
     --title "Scaner IP ${VERSION}" \
-    --notes "Scaner IP ${VERSION}: macOS arm64 notarizovaný DMG/ZIP + povinný SHA256SUMS. Preferuj -notarized DMG."
+    --notes "Scaner IP ${VERSION}: nové app ikony + macOS arm64 notarizovaný DMG/ZIP + SHA256SUMS (+ latest-mac.yml). Preferuj -notarized DMG."
 fi
 
-UPLOAD_FILES=("${DIST_DIR}/SHA256SUMS")
+UPLOAD_FILES=("${DIST_DIR}/SHA256SUMS" "${DIST_DIR}/latest-mac.yml")
 [[ -f "${ZIP_PATH}" ]] && UPLOAD_FILES+=("${ZIP_PATH}")
 [[ -f "${DMG_PATH}" ]] && UPLOAD_FILES+=("${DMG_PATH}")
 
